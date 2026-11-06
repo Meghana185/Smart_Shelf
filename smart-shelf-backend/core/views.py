@@ -347,14 +347,22 @@ class CheckoutView(APIView):
             purchase.total_amount = total_amount
             purchase.save()
 
-        # Dispatch bill confirmation WhatsApp alert in a non-blocking background thread instantly
+        # Dispatch bill confirmation WhatsApp alert & near-expiry check in background thread
         items_summary_str = ", ".join([f"{item['quantity']}x {item['product_name']}" for item in items_summary])
         import threading
-        threading.Thread(
-            target=send_checkout_sms_task,
-            args=(customer.phone_number, str(total_amount), purchase.id, items_summary_str, customer.name or ''),
-            daemon=True
-        ).start()
+
+        def _post_checkout_async():
+            try:
+                send_checkout_sms_task(customer.phone_number, str(total_amount), purchase.id, items_summary_str, customer.name or '')
+            except Exception as se:
+                logger.warning(f"Error sending checkout SMS: {se}")
+            try:
+                from .tasks import check_near_expiry_purchases
+                check_near_expiry_purchases(force=True)
+            except Exception as ee:
+                logger.warning(f"Error checking near expiry on checkout: {ee}")
+
+        threading.Thread(target=_post_checkout_async, daemon=True).start()
 
 
 
@@ -650,8 +658,9 @@ class TriggerExpiryAlertsView(APIView):
 
     def _trigger_alerts(self, request):
         from .tasks import check_near_expiry_purchases, update_expired_products_status
+        force = request.query_params.get('force', 'true').lower() in ('true', '1') if hasattr(request, 'query_params') else True
         update_expired_products_status()
-        result = check_near_expiry_purchases()
+        result = check_near_expiry_purchases(force=force)
         return Response({
             'status': 'success',
             'result': result,

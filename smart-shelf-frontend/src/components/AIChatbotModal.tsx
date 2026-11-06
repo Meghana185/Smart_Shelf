@@ -105,7 +105,8 @@ export const AIChatbotModal: React.FC<AIChatbotModalProps> = ({
       }));
 
       const res = await client.post('/chatbot/chat/', {
-        messages: conversationHistory
+        messages: conversationHistory,
+        customer_inventory: customerIngredients
       });
 
       const replyText = res.data?.reply || "I'm here to help with your cooking questions! What would you like to make?";

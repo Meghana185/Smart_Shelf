@@ -14,7 +14,8 @@ import {
   Printer,
   X,
   Sparkles,
-  Upload
+  Upload,
+  Bell
 } from 'lucide-react';
 
 interface CartItem {
@@ -74,6 +75,22 @@ export const BillingDashboard: React.FC = () => {
   const [selectedProductId, setSelectedProductId] = useState<string>('');
 
   const [finishedBill, setFinishedBill] = useState<BillResponse | null>(null);
+  const [expiryAlertsLoading, setExpiryAlertsLoading] = useState(false);
+  const [expiryAlertsMsg, setExpiryAlertsMsg] = useState<string | null>(null);
+
+  const handleTriggerExpiryAlerts = async () => {
+    setExpiryAlertsLoading(true);
+    setExpiryAlertsMsg(null);
+    try {
+      const res = await client.get('/notifications/trigger-expiry-alerts/?force=true');
+      const msg = res.data?.result || res.data?.message || 'Daily expiry WhatsApp alerts sent successfully!';
+      setExpiryAlertsMsg(`✅ ${msg}`);
+    } catch (err: any) {
+      setExpiryAlertsMsg('❌ Failed to trigger alerts. Verify WhatsApp service.');
+    } finally {
+      setExpiryAlertsLoading(false);
+    }
+  };
 
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
@@ -456,7 +473,7 @@ export const BillingDashboard: React.FC = () => {
     <div className="min-h-screen bg-slate-50 text-slate-900 p-4 sm:p-6 lg:p-8">
       <div className="max-w-7xl mx-auto space-y-8">
         {/* Header */}
-        <div className="bg-white border border-slate-200 p-6 rounded-3xl flex items-center justify-between shadow-sm">
+        <div className="bg-white border border-slate-200 p-6 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
           <div>
             <div className="flex items-center gap-2 text-emerald-700 font-bold text-xs uppercase tracking-wider mb-1">
               <ShoppingCart className="w-4 h-4 text-emerald-600" />
@@ -464,7 +481,31 @@ export const BillingDashboard: React.FC = () => {
             </div>
             <h1 className="text-2xl sm:text-3xl font-black text-slate-900">Smart Billing & Checkout</h1>
           </div>
+
+          <div>
+            <button
+              onClick={handleTriggerExpiryAlerts}
+              disabled={expiryAlertsLoading}
+              className="flex items-center gap-2 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-xl border border-amber-300 text-xs transition disabled:opacity-50 shadow-sm"
+              title="Send automated daily WhatsApp reminders for products expiring within 7 days"
+            >
+              <Bell className={`w-4 h-4 ${expiryAlertsLoading ? 'animate-bounce text-amber-600' : 'text-amber-600'}`} />
+              <span>{expiryAlertsLoading ? 'Sending Alerts...' : '🔔 Send Expiry Alerts (WhatsApp)'}</span>
+            </button>
+          </div>
         </div>
+
+        {expiryAlertsMsg && (
+          <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl flex items-center justify-between text-amber-900 text-sm font-bold shadow-sm">
+            <div className="flex items-center gap-2">
+              <Bell className="w-5 h-5 text-amber-600" />
+              <span>{expiryAlertsMsg}</span>
+            </div>
+            <button onClick={() => setExpiryAlertsMsg(null)} className="text-amber-800 hover:text-amber-950 font-bold">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className={`p-4 sm:p-5 rounded-2xl flex items-center justify-between gap-4 shadow-md transition border ${

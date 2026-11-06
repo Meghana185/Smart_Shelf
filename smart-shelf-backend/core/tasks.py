@@ -36,11 +36,12 @@ def send_checkout_sms_task(customer_phone, total_amount, purchase_id, items_summ
 from django.db.models import Q
 
 @shared_task
-def check_near_expiry_purchases():
+def check_near_expiry_purchases(force=False):
     """
     Automatic daily task that finds any purchased product expiring within 7 days OR expired within the last 1 day
     (that hasn't already been notified TODAY) and sends an automatic daily WhatsApp reminder to the customer.
     Runs every day so customers get daily reminders at 7, 6, 5, 4, 3, 2, 1 days left and on expiry day.
+    If force=True, sends alerts even if already notified today (ideal for manual triggers & live demos).
     """
     today = timezone.now().date()
     in_7_days = today + timedelta(days=7)
@@ -53,13 +54,17 @@ def check_near_expiry_purchases():
     except Exception as e:
         logger.warning(f"Failed to update expired products status: {e}")
 
-    # Find purchase items expiring within 7 days (or expired yesterday) that haven't been notified today
-    near_expiry_items = PurchaseItem.objects.filter(
+    # Find purchase items expiring within 7 days (or expired yesterday)
+    query = PurchaseItem.objects.filter(
         product__expiry_date__lte=in_7_days,
         product__expiry_date__gte=past_1_day
-    ).filter(
-        Q(last_expiry_notification_date__isnull=True) | Q(last_expiry_notification_date__lt=today)
-    ).select_related('purchase__customer', 'product')
+    )
+    if not force:
+        query = query.filter(
+            Q(last_expiry_notification_date__isnull=True) | Q(last_expiry_notification_date__lt=today)
+        )
+
+    near_expiry_items = query.select_related('purchase__customer', 'product')
 
     notified_count = 0
     for item in near_expiry_items:
