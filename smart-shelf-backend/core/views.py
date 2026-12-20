@@ -618,12 +618,21 @@ class ChatbotConversationView(APIView):
             return Response({'detail': 'Field "messages" must be a non-empty array.'}, status=status.HTTP_400_BAD_REQUEST)
 
         customer_inventory = []
+        req_inventory = request.data.get('customer_inventory', [])
+        if isinstance(req_inventory, list):
+            for item in req_inventory:
+                if isinstance(item, str) and item.strip() and item.strip() not in customer_inventory:
+                    customer_inventory.append(item.strip())
+
         if request.user.is_authenticated:
             try:
-                phone_number = request.user.username
+                username = request.user.username
+                phone_number = username.replace('cust_', '') if username.startswith('cust_') else username
                 customer = Customer.objects.get(phone_number=phone_number)
-                recent_items = PurchaseItem.objects.filter(purchase__customer=customer).select_related('product')[:10]
-                customer_inventory = list(set(item.product.name for item in recent_items))
+                recent_items = PurchaseItem.objects.filter(purchase__customer=customer).select_related('product')[:15]
+                for item in recent_items:
+                    if item.product.name not in customer_inventory:
+                        customer_inventory.append(item.product.name)
             except Exception:
                 pass
 

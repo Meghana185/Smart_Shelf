@@ -39,6 +39,98 @@ def generate_fallback_recipes(ingredient_names):
     ]
 
 
+PRIMARY_GROQ_MODELS = [
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+]
+
+EXCLUDED_MODEL_KEYWORDS = (
+    "whisper",
+    "orpheus",
+    "prompt-guard",
+    "safeguard",
+    "guard",
+    "embed",
+    "tts",
+    "audio",
+    "vision-preview",
+)
+
+
+def _get_candidate_models(client, failed_models=None):
+    """
+    Returns preferred active Groq chat models, and can discover live models from
+    Groq's API if the primary list fails (protects against model deprecations).
+    """
+    failed = set(failed_models or [])
+    if failed_models is None:
+        return [m for m in PRIMARY_GROQ_MODELS if m not in failed]
+
+    discovered = []
+    try:
+        model_list = client.models.list()
+        for m in getattr(model_list, "data", []):
+            mid = getattr(m, "id", "")
+            if not mid or mid in failed:
+                continue
+            low = mid.lower()
+            if any(bad in low for bad in EXCLUDED_MODEL_KEYWORDS):
+                continue
+            discovered.append(mid)
+    except Exception as e:
+        logger.warning(f"Failed to list Groq models: {str(e)}")
+    return discovered
+
+
+def _call_groq_with_fallback(client, messages, temperature=0.7, max_tokens=1500, response_format=None):
+    """
+    Tries primary Groq models first, then auto-discovers any active text model if needed.
+    """
+    tried = []
+    kwargs = {"temperature": temperature, "max_tokens": max_tokens}
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+
+    for m in PRIMARY_GROQ_MODELS:
+        tried.append(m)
+        try:
+            completion = client.chat.completions.create(
+                messages=messages,
+                model=m,
+                **kwargs,
+            )
+            content = (
+                completion.choices[0].message.content
+                if completion and completion.choices and completion.choices[0].message
+                else None
+            )
+            if content and content.strip():
+                return content.strip()
+        except Exception as me:
+            logger.warning(f"Groq model {m} failed: {str(me)}")
+
+    # Dynamic discovery fallback in case Groq deprecated/rotated primary models
+    for m in _get_candidate_models(client, failed_models=tried):
+        try:
+            completion = client.chat.completions.create(
+                messages=messages,
+                model=m,
+                **kwargs,
+            )
+            content = (
+                completion.choices[0].message.content
+                if completion and completion.choices and completion.choices[0].message
+                else None
+            )
+            if content and content.strip():
+                return content.strip()
+        except Exception as me:
+            logger.warning(f"Discovered Groq model {m} failed: {str(me)}")
+
+    return None
+
+
 def generate_recipes_from_ingredients(ingredient_names):
     """
     Sends ingredient names to Groq API asking for 2-3 simple recipes.
@@ -63,29 +155,20 @@ def generate_recipes_from_ingredients(ingredient_names):
 
     try:
         client = Groq(api_key=groq_api_key)
-        models_to_try = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "gemma2-9b-it"]
-        chat_completion = None
-        for m in models_to_try:
-            try:
-                chat_completion = client.chat.completions.create(
-                    messages=[
-                        {"role": "system", "content": "You are a professional chef assistant providing JSON outputs."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    model=m,
-                    temperature=0.7,
-                    response_format={"type": "json_object"}
-                )
-                if chat_completion and chat_completion.choices:
-                    break
-            except Exception as me:
-                logger.warning(f"Groq model {m} failed: {str(me)}")
-                continue
+        response_content = _call_groq_with_fallback(
+            client,
+            messages=[
+                {"role": "system", "content": "You are a professional chef assistant providing JSON outputs."},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.7,
+            max_tokens=1500,
+            response_format={"type": "json_object"}
+        )
 
-        if not chat_completion:
+        if not response_content:
             return generate_fallback_recipes(ingredient_names)
 
-        response_content = chat_completion.choices[0].message.content
         parsed = json.loads(response_content)
         recipes = parsed.get('recipes', [])
 
@@ -153,16 +236,19 @@ def _generate_smart_chef_reply(user_query, customer_inventory=None):
     if "purchased" in query or "cook with my" in query or "my items" in query or "kitchen" in query:
         if inv:
             items_bullet = "\n".join([f"- **{item}**" for item in inv])
+            first_item = inv[0]
+            second_item = inv[1] if len(inv) > 1 else inv[0]
+            last_item = inv[-1]
             return (
                 f"### 👨‍🍳 Recipes Tailored for Your Kitchen Inventory\n\n"
                 f"I checked your current inventory and found:\n{items_bullet}\n\n"
                 "Here are two delicious ways to use them up today:\n\n"
-                f"#### Recipe 1: Golden French Toast / Pan-Seared {inv[0]}\n"
-                f"- **Prep time**: 5 minutes | **Cook time**: 6 minutes\n"
-                f"- **Method**: Whisk together milk, a pinch of cinnamon or vanilla, and dip your bread slices. Sauté in butter on a skillet until golden-brown on both sides. Drizzle with honey or maple syrup!\n\n"
-                f"#### Recipe 2: Quick Savory {inv[-1]} Skillet\n"
+                f"#### Recipe 1: Quick Chef's Skillet with {first_item} & {second_item}\n"
                 f"- **Prep time**: 5 minutes | **Cook time**: 8 minutes\n"
-                f"- **Method**: Dice your available ingredients into bite-sized pieces. Sauté with olive oil, garlic, and your favorite spices (cumin, paprika, salt & pepper) for a wholesome warm bowl.\n\n"
+                f"- **Method**: Prep **{first_item}** and **{second_item}** into bite-sized pieces. Sauté garlic and onions in 1 tbsp oil or butter, toss in your main ingredients with cumin, chili flakes, salt, and pepper, and cook until warm and flavorful.\n\n"
+                f"#### Recipe 2: Zero-Waste {last_item} Fusion Bowl\n"
+                f"- **Prep time**: 5 minutes | **Cook time**: 7 minutes\n"
+                f"- **Method**: Pair **{last_item}** with fresh herbs, lemon juice, and a quick spice tempering (mustard seeds, paprika, or oregano) to create a satisfying meal before expiry.\n\n"
                 "💡 *Smart Shelf Tip: Using your items within the next 48 hours ensures maximum freshness, nutrients, and zero food waste!*"
             )
         else:
@@ -264,24 +350,14 @@ def chat_with_recipe_assistant(messages, customer_inventory=None):
     if groq_api_key and not groq_api_key.startswith('your_'):
         try:
             client = Groq(api_key=groq_api_key)
-            models_to_try = [
-                "llama-3.1-8b-instant",
-                "llama-3.3-70b-versatile",
-                "gemma2-9b-it"
-            ]
-            for m in models_to_try:
-                try:
-                    completion = client.chat.completions.create(
-                        messages=full_messages,
-                        model=m,
-                        temperature=0.7,
-                        max_tokens=800
-                    )
-                    if completion and completion.choices and completion.choices[0].message.content:
-                        return completion.choices[0].message.content
-                except Exception as me:
-                    logger.warning(f"Groq chat model {m} failed: {str(me)}")
-                    continue
+            reply = _call_groq_with_fallback(
+                client,
+                messages=full_messages,
+                temperature=0.7,
+                max_tokens=1500
+            )
+            if reply:
+                return reply
 
         except Exception as e:
             logger.error(f"Groq Chat API call failed: {str(e)}")
