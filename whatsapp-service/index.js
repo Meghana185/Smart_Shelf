@@ -3,20 +3,23 @@
  * Zero Chromium / Zero Puppeteer required — Works instantly on all Cloud platforms.
  */
 
-const {
-    default: makeWASocket,
+import makeWASocket, {
     useMultiFileAuthState,
     DisconnectReason,
     fetchLatestBaileysVersion,
-} = require('@whiskeysockets/baileys');
-const express = require('express');
-const QRCode = require('qrcode');
-const qrcodeTerminal = require('qrcode-terminal');
-const pino = require('pino');
-const fs = require('fs');
-const path = require('path');
+} from '@whiskeysockets/baileys';
+import express from 'express';
+import QRCode from 'qrcode';
+import qrcodeTerminal from 'qrcode-terminal';
+import pino from 'pino';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import pg from 'pg';
 
-const { Pool } = require('pg');
+const { Pool } = pg;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const PORT = process.env.PORT || 3001;
 const AUTH_DIR = process.env.WWEBJS_AUTH_PATH || path.join(__dirname, 'baileys_auth');
@@ -28,6 +31,7 @@ app.use(express.json());
 let sock = null;
 let isReady = false;
 let currentQRDataUrl = null;
+let lastSendError = null;
 let dbPool = null;
 
 if (DATABASE_URL) {
@@ -103,14 +107,20 @@ async function startBaileys() {
 
     try {
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-        const { version } = await fetchLatestBaileysVersion();
-
-        sock = makeWASocket({
-            version,
+        let socketConfig = {
             auth: state,
             logger: pino({ level: 'silent' }),
-            printQRInTerminal: false,
-        });
+            markOnlineOnConnect: false,
+        };
+        try {
+            const { version } = await fetchLatestBaileysVersion();
+            socketConfig.version = version;
+            console.log(`[WhatsApp] Using WA Web version: ${version.join('.')}`);
+        } catch (vErr) {
+            console.warn('[WhatsApp] Could not fetch latest WA version, using built-in default:', vErr.message);
+        }
+
+        sock = makeWASocket(socketConfig);
 
         sock.ev.on('creds.update', async () => {
             await saveCreds();
@@ -247,11 +257,26 @@ app.post('/send-message', async (req, res) => {
     }
 
     try {
-        const jid = formatPhoneJid(phone);
-        await sock.sendMessage(jid, { text: message });
-        console.log(`[WhatsApp] ✅ Sent message to ${phone}`);
-        return res.json({ success: true });
+        const cleanDigits = String(phone).replace(/\D/g, '');
+        const normalizedPhone = cleanDigits.length === 10 ? '91' + cleanDigits : cleanDigits;
+        let targetJid = `${normalizedPhone}@s.whatsapp.net`;
+
+        // Resolve exact WhatsApp JID/LID before sending (prevents 400 bad-request on newer WA protocols)
+        try {
+            const lookup = await sock.onWhatsApp(normalizedPhone);
+            if (Array.isArray(lookup) && lookup.length > 0 && lookup[0]?.exists && lookup[0]?.jid) {
+                targetJid = lookup[0].jid;
+            }
+        } catch (lookupErr) {
+            console.warn(`[WhatsApp] onWhatsApp lookup notice for ${normalizedPhone}:`, lookupErr.message);
+        }
+
+        await sock.sendMessage(targetJid, { text: message });
+        lastSendError = null;
+        console.log(`[WhatsApp] ✅ Sent message to ${phone} (${targetJid})`);
+        return res.json({ success: true, jid: targetJid });
     } catch (err) {
+        lastSendError = err.message;
         console.error(`[WhatsApp] ❌ Failed to send to ${phone}:`, err.message);
         return res.status(500).json({ success: false, error: err.message });
     }
@@ -279,7 +304,9 @@ app.get('/health', async (req, res) => {
         is_ready: isReady,
         postgres_connected: !!dbPool,
         db_saved_keys_count: dbAuthCount,
-        disk_files_count: credsCount
+        disk_files_count: credsCount,
+        last_send_error: lastSendError,
+        baileys_v7: true
     });
 });
 

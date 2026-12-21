@@ -414,7 +414,7 @@ class RequestOTPView(APIView):
         if not wa_success:
             print(f"[OTP FALLBACK] WhatsApp send failed. Code for {phone_number}: {code}")
             return Response({
-                'detail': f"WhatsApp service is awaiting QR scan. Your OTP is: {code}",
+                'detail': f"WhatsApp delivery failed (please check service connection/QR). Your OTP is: {code}",
                 'phone_number': phone_number,
                 'dev_otp': code,
             }, status=status.HTTP_200_OK)

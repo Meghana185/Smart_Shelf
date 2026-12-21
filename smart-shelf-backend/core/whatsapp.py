@@ -35,35 +35,45 @@ def send_whatsapp_message(phone: str, message: str) -> bool:
     base_url = WHATSAPP_SERVICE_URL.rstrip('/')
     url = f"{base_url}/send-message"
 
-    try:
-        payload = {
-            "phone": formatted_phone,
-            "phone_number": formatted_phone,
-            "message": message
-        }
-        response = requests.post(
-            url,
-            json=payload,
-            timeout=15
-        )
-        res_data = response.json() if response.headers.get('content-type', '').startswith('application/json') else {"raw": response.text}
+    payload = {
+        "phone": formatted_phone,
+        "phone_number": formatted_phone,
+        "message": message
+    }
 
-        print(f"[WhatsApp RESPONSE] Status: {response.status_code} | Target: {formatted_phone} | Data: {res_data}")
+    for attempt in range(2):
+        try:
+            response = requests.post(
+                url,
+                json=payload,
+                timeout=40
+            )
+            res_data = response.json() if response.headers.get('content-type', '').startswith('application/json') else {"raw": response.text}
 
-        if response.status_code == 200 and res_data.get('success'):
-            logger.info(f"[WhatsApp SUCCESS] Sent to {formatted_phone}")
-            return True
-        else:
+            print(f"[WhatsApp RESPONSE] Attempt: {attempt + 1} | Status: {response.status_code} | Target: {formatted_phone} | Data: {res_data}")
+
+            if response.status_code == 200 and res_data.get('success'):
+                logger.info(f"[WhatsApp SUCCESS] Sent to {formatted_phone}")
+                return True
+
             err = res_data.get('error', res_data)
             logger.error(f"[WhatsApp FAIL] Target: {formatted_phone} | Error: {err}")
             print(f"[WhatsApp FAIL] Target: {formatted_phone} | Error: {err}")
+
+            # Only retry if the service was waking up / temporarily not ready
+            if response.status_code in (502, 503, 504) and attempt == 0:
+                continue
             return False
 
-    except requests.exceptions.ConnectionError:
-        logger.error(f"[WhatsApp ERROR] Service unreachable at {url}. Is whatsapp-service running?")
-        print(f"[WhatsApp ERROR] Service unreachable at {url}. Is whatsapp-service running?")
-        return False
-    except Exception as e:
-        logger.error(f"[WhatsApp EXCEPTION] Target: {formatted_phone} | {str(e)}")
-        print(f"[WhatsApp EXCEPTION] Target: {formatted_phone} | {str(e)}")
-        return False
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            logger.error(f"[WhatsApp ERROR] Attempt {attempt + 1} unreachable/timeout at {url}: {e}")
+            print(f"[WhatsApp ERROR] Attempt {attempt + 1} unreachable/timeout at {url}: {e}")
+            if attempt == 0:
+                continue
+            return False
+        except Exception as e:
+            logger.error(f"[WhatsApp EXCEPTION] Target: {formatted_phone} | {str(e)}")
+            print(f"[WhatsApp EXCEPTION] Target: {formatted_phone} | {str(e)}")
+            return False
+
+    return False
